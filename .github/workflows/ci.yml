@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Check JavaScript syntax
+        run: |
+          for f in *.js; do
+            node --check "$f"
+          done
+      - name: Verify local HTML asset references
+        run: |
+          python - <<'PY'
+          import pathlib
+          from html.parser import HTMLParser
+          from urllib.parse import unquote, urlparse
+
+          class RefParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.refs = []
+              def handle_starttag(self, tag, attrs):
+                  ad = dict(attrs)
+                  if tag == "script" and ad.get("src"):
+                      self.refs.append(ad["src"])
+                  elif tag == "link" and ad.get("href"):
+                      rel = (ad.get("rel") or "").lower()
+                      if "stylesheet" in rel or "icon" in rel:
+                          self.refs.append(ad["href"])
+
+          root = pathlib.Path(".")
+          missing = []
+          for html in ("index.html", "linkedin-parser.html"):
+              p = root / html
+              parser = RefParser()
+              parser.feed(p.read_text(encoding="utf-8", errors="replace"))
+              for ref in parser.refs:
+                  if ref.startswith(("http://", "https://", "//", "data:", "#")):
+                      continue
+                  path_part = unquote(urlparse(ref).path)
+                  if not path_part:
+                      continue
+                  target = (root / path_part.lstrip("/")) if path_part.startswith("/") else (p.parent / path_part)
+                  if not target.exists():
+                      missing.append((html, ref))
+          if missing:
+              raise SystemExit(f"Missing assets: {missing}")
+          print("All local HTML asset references exist.")
+          PY
